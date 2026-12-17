@@ -57,6 +57,15 @@ async function waitForFileActive(apiKey, fileName) {
 
 function readRawBody(req) {
   return new Promise(function (resolve, reject) {
+    if (Buffer.isBuffer(req.body)) {
+      resolve(req.body);
+      return;
+    }
+    if (typeof req.body === 'string') {
+      resolve(Buffer.from(req.body));
+      return;
+    }
+
     const chunks = [];
     req.on('data', function (chunk) {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -70,7 +79,7 @@ function readRawBody(req) {
   });
 }
 
-module.exports = async function handler(req, res) {
+async function handler(req, res) {
   try {
     if (req.method !== 'POST') {
       return res.status(405).json({ error: 'Method not allowed' });
@@ -83,20 +92,25 @@ module.exports = async function handler(req, res) {
 
     const mode = String((req.headers && req.headers['x-upload-mode']) || '').trim();
 
-    // Mode upload biner per chunk dari browser ke server lalu ke Gemini File API
     if (mode === 'upload_chunk') {
       const uploadUrl = decodeURIComponent(String((req.headers && req.headers['x-session-upload-url']) || ''));
       const offset = String((req.headers && req.headers['x-chunk-offset']) || '0');
       const command = String((req.headers && req.headers['x-chunk-command']) || 'upload, finalize');
+      const mimeType = String((req.headers && req.headers['x-file-mime']) || 'video/mp4');
 
-      if (!uploadUrl) {
-        return res.status(400).json({ error: 'Session upload URL tidak ditemukan.' });
+      if (!uploadUrl || !/^https:\/\//i.test(uploadUrl)) {
+        return res.status(400).json({ error: 'Session upload URL tidak valid atau kosong.' });
       }
 
       const rawBuffer = await readRawBody(req);
+      if (!rawBuffer || rawBuffer.length === 0) {
+        return res.status(400).json({ error: 'Potongan data video (chunk) kosong (0 byte).' });
+      }
+
       const upRes = await fetch(uploadUrl, {
         method: 'POST',
         headers: {
+          'Content-Type': mimeType,
           'Content-Length': String(rawBuffer.length),
           'X-Goog-Upload-Offset': offset,
           'X-Goog-Upload-Command': command
@@ -105,29 +119,29 @@ module.exports = async function handler(req, res) {
       });
 
       const upText = await upRes.text();
-      let upJson = {};
+      let upJson = null;
       try {
         upJson = JSON.parse(upText);
       } catch (e) {
-        upJson = {};
+        upJson = null;
       }
 
       if (!upRes.ok) {
-        return res.status(upRes.status || 500).json({
-          error: (upJson && upJson.error && upJson.error.message) || ('Gagal upload chunk video (' + upRes.status + ')')
+        const googleErr = (upJson && upJson.error && upJson.error.message) || upText.slice(0, 220) || 'Bad Request';
+        return res.status(upRes.status || 400).json({
+          error: 'Gagal upload chunk video (' + upRes.status + '): ' + googleErr
         });
       }
 
-      return res.status(200).json(upJson);
+      return res.status(200).json(upJson || { ok: true });
     }
 
-    let body = req.body || {};
-    if (typeof body === 'string') {
-      try {
-        body = JSON.parse(body);
-      } catch (e) {
-        body = {};
-      }
+    const rawJsonBuf = await readRawBody(req);
+    let body = {};
+    try {
+      body = JSON.parse(rawJsonBuf.toString('utf8') || '{}');
+    } catch (e) {
+      body = req.body && typeof req.body === 'object' ? req.body : {};
     }
 
     const action = body.action || 'generate';
@@ -160,7 +174,7 @@ module.exports = async function handler(req, res) {
       if (!initRes.ok || !googleUploadUrl) {
         const errText = await initRes.text();
         return res.status(initRes.status || 500).json({
-          error: 'Gagal memulai sesi upload video ke Gemini: ' + errText.slice(0, 160)
+          error: 'Gagal memulai sesi upload video ke Gemini: ' + errText.slice(0, 180)
         });
       }
 
@@ -190,108 +204,4 @@ module.exports = async function handler(req, res) {
       'Kamu adalah produser dan penulis naskah video pendek vertikal (YouTube Shorts, Reels, TikTok) profesional.',
       '',
       'Tugas utamamu:',
-      '1. Tonton dan dengarkan seluruh isi video yang dilampirkan secara teliti (baik visual, teks di layar, maupun audio/percakapan di dalamnya).',
-      '2. Rangkum apa isi/kejadian utama di dalam video tersebut secara akurat dalam Bahasa Indonesia (2-3 kalimat).',
-      '3. Ubah isi video tersebut menjadi naskah voiceover/narasi video short dengan ketentuan:',
-      '   - Target total durasi video short: SEKITAR ' + targetDuration + ' DETIK.',
-      '   - Bagi naskah menjadi TEPAT ' + sceneCount + ' adegan (masing-masing berdurasi sekitar ' + secPerScene + ' detik, sekitar 14-20 kata Bahasa Indonesia per adegan agar pas dibacakan natural).',
-      '   - Gaya naskah WAJIB mengikuti gaya: "' + scriptStyle + '".',
-      extraInstruction ? ('   - Catatan tambahan dari pengguna: "' + extraInstruction + '".') : '',
-      '   - Adegan 1 harus berupa HOOK pembuka yang kuat dalam 3 detik pertama agar penonton tidak scroll.',
-      '   - Adegan terakhir harus berupa penutup yang ngena atau pancingan komentar.',
-      '4. Untuk setiap adegan, berikan juga saran visual / cuplikan mana dari video asli yang cocok ditampilkan pada detik tersebut.',
-      '5. Buatkan judul, deskripsi, dan hashtag yang TERPISAH untuk YouTube Shorts dan Facebook Reels.',
-      '',
-      'Kembalikan jawaban HANYA dalam format JSON murni (tanpa markdown ```json) dengan struktur persis seperti ini:',
-      '{',
-      '  "videoSummary": "Ringkasan akurat kejadian/isi video yang diunggah",',
-      '  "recommendedHook": "Kalimat hook utama paling menarik",',
-      '  "estimatedDuration": "' + targetDuration + ' Detik (' + sceneCount + ' Adegan)",',
-      '  "styleUsed": ' + JSON.stringify(scriptStyle) + ',',
-      '  "youtube": {',
-      '    "title": "Judul SEO menarik untuk YouTube Shorts",',
-      '    "description": "Deskripsi YouTube Shorts",',
-      '    "hashtags": ["#Shorts", "#hashtag2", "#hashtag3"]',
-      '  },',
-      '  "facebook": {',
-      '    "title": "Judul / Caption pembuka untuk Facebook Reels",',
-      '    "description": "Deskripsi Facebook Reels",',
-      '    "hashtags": ["#Reels", "#hashtag2", "#hashtag3"]',
-      '  },',
-      '  "scenes": [',
-      '    {',
-      '      "sceneNumber": 1,',
-      '      "timeRange": "00:00 - 00:0' + secPerScene + '",',
-      '      "narration": "Naskah narasi Bahasa Indonesia yang dibacakan pada bagian ini",',
-      '      "visualCue": "Saran potongan visual dari video asli / teks layar singkat"',
-      '    }',
-      '  ]',
-      '}'
-    ].filter(Boolean).join('\n');
-
-    const genUrl = GEMINI_HOST + '/v1beta/models/' + selectedModel + ':generateContent?key=' + encodeURIComponent(apiKey);
-    const genRes = await fetch(genUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              {
-                file_data: {
-                  mime_type: mimeType,
-                  file_uri: fileUri
-                }
-              },
-              {
-                text: promptText
-              }
-            ]
-          }
-        ],
-        generationConfig: {
-          temperature: 0.75
-        }
-      })
-    });
-
-    const rawBody = await genRes.text();
-    let data;
-    try {
-      data = JSON.parse(rawBody);
-    } catch (e) {
-      return res.status(genRes.status || 500).json({
-        error: 'Respons bukan JSON dari Gemini API: ' + rawBody.slice(0, 140)
-      });
-    }
-
-    if (!genRes.ok) {
-      const baseMsg = (data && data.error && data.error.message) || 'Gagal menganalisis video dengan Gemini API';
-      return res.status(genRes.status).json({ error: baseMsg });
-    }
-
-    let resParts = [];
-    if (data && data.candidates && data.candidates[0] && data.candidates[0].content && Array.isArray(data.candidates[0].content.parts)) {
-      resParts = data.candidates[0].content.parts;
-    }
-    const rawText = resParts.map(function (p) { return (p && p.text) || ''; }).join('').trim();
-    if (!rawText) {
-      return res.status(500).json({ error: 'Respons kosong dari Gemini API.' });
-    }
-
-    const parsed = extractJson(rawText);
-
-    return res.status(200).json({
-      videoSummary: parsed.videoSummary || '',
-      recommendedHook: parsed.recommendedHook || '',
-      estimatedDuration: parsed.estimatedDuration || (targetDuration + ' Detik'),
-      styleUsed: parsed.styleUsed || scriptStyle,
-      youtube: parsed.youtube || { title: '', description: '', hashtags: [] },
-      facebook: parsed.facebook || { title: '', description: '', hashtags: [] },
-      scenes: Array.isArray(parsed.scenes) ? parsed.scenes : [],
-      usedModel: selectedModel
-    });
-  } catch (err) {
-    return res.status(500).json({ error: (err && err.message) || 'Terjadi kesalahan server.' });
-  }
-};
+      '1. Tonton dan dengarkan seluruh isi video yang dilampirkan secara teliti (baik visual, teks di layar, maupun audio/percakapan di dalamnya
