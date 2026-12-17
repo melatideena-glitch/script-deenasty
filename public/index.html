@@ -213,7 +213,7 @@
       <label>1. Unggah Video Sumber</label>
       <div class="upload-zone">
         <input type="file" id="videoFileInput" accept="video/mp4,video/webm,video/quicktime,video/*" />
-        <div class="hint" id="fileInfoText">Format MP4, MOV, atau WebM (disarankan ukuran di bawah 50 MB agar upload cepat).</div>
+        <div class="hint" id="fileInfoText">Format MP4, MOV, atau WebM (disarankan video pendek / ukuran kecil agar upload cepat).</div>
         <video id="videoPreview" controls></video>
       </div>
 
@@ -365,28 +365,63 @@
             })
           });
 
-          var initData = await initRes.json();
+          var initText = await initRes.text();
+          var initData;
+          try {
+            initData = JSON.parse(initText);
+          } catch (e) {
+            throw new Error('Balasan init_upload bukan JSON (' + initRes.status + '): ' + initText.slice(0, 120));
+          }
           if (!initRes.ok || !initData.uploadUrl) {
             throw new Error(initData.error || 'Gagal menyiapkan upload video.');
           }
 
-          statusBox.textContent = '⏳ 2/3 Mengunggah video ke server AI...';
-          var uploadRes = await fetch(initData.uploadUrl, {
-            method: 'POST',
-            headers: {
-              'Content-Length': String(selectedFile.size),
-              'X-Goog-Upload-Offset': '0',
-              'X-Goog-Upload-Command': 'upload, finalize'
-            },
-            body: selectedFile
-          });
+          var chunkSize = 3 * 1024 * 1024;
+          var offset = 0;
+          var uploadData = null;
 
-          var uploadData = await uploadRes.json();
-          if (!uploadRes.ok || !uploadData.file || !uploadData.file.uri) {
-            throw new Error((uploadData && uploadData.error && uploadData.error.message) || 'Gagal mengunggah video.');
+          while (offset < selectedFile.size) {
+            var end = Math.min(offset + chunkSize, selectedFile.size);
+            var isLast = end >= selectedFile.size;
+            var pct = Math.round((end / selectedFile.size) * 100);
+            statusBox.textContent = '⏳ 2/3 Mengunggah video ke server AI (' + pct + '%)...';
+
+            var chunkBlob = selectedFile.slice(offset, end);
+            var cmd = isLast ? 'upload, finalize' : 'upload';
+
+            var upRes = await fetch('/api/video-to-script', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/octet-stream',
+                'x-upload-mode': 'upload_chunk',
+                'x-session-upload-url': encodeURIComponent(initData.uploadUrl),
+                'x-chunk-offset': String(offset),
+                'x-chunk-command': cmd
+              },
+              body: chunkBlob
+            });
+
+            var upText = await upRes.text();
+            var parsedChunk;
+            try {
+              parsedChunk = JSON.parse(upText);
+            } catch (e) {
+              throw new Error('Gagal upload potongan video (' + upRes.status + '): ' + upText.slice(0, 120));
+            }
+            if (!upRes.ok) {
+              throw new Error(parsedChunk.error || ('Gagal upload potongan video (' + upRes.status + ')'));
+            }
+            if (isLast) {
+              uploadData = parsedChunk;
+            }
+            offset = end;
           }
 
-          statusBox.textContent = '⏳ 3/3 AI sedang menonton video & menyusun naskah ' + duration + ' detik...';
+          if (!uploadData || !uploadData.file || !uploadData.file.uri) {
+            throw new Error('Upload selesai tapi informasi file dari AI tidak diterima.');
+          }
+
+          statusBox.textContent = '⏳ 3/3 AI sedang membaca video & menyusun naskah ' + duration + ' detik...';
           var genRes = await fetch('/api/video-to-script', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -497,4 +532,3 @@
   </script>
 </body>
 </html>
-
