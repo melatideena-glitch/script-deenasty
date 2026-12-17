@@ -348,6 +348,7 @@
         var style = document.getElementById('styleSelect').value;
         var model = document.getElementById('modelSelect').value;
         var extraInstruction = document.getElementById('extraNoteInput').value.trim();
+        var fileMime = selectedFile.type || 'video/mp4';
 
         processBtn.disabled = true;
         resultCard.style.display = 'none';
@@ -359,7 +360,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               action: 'init_upload',
-              mimeType: selectedFile.type || 'video/mp4',
+              mimeType: fileMime,
               fileSize: selectedFile.size,
               displayName: selectedFile.name
             })
@@ -370,13 +371,13 @@
           try {
             initData = JSON.parse(initText);
           } catch (e) {
-            throw new Error('Balasan init_upload bukan JSON (' + initRes.status + '): ' + initText.slice(0, 120));
+            throw new Error('Balasan init_upload bukan JSON (' + initRes.status + '): ' + initText.slice(0, 140));
           }
           if (!initRes.ok || !initData.uploadUrl) {
             throw new Error(initData.error || 'Gagal menyiapkan upload video.');
           }
 
-          var chunkSize = 3 * 1024 * 1024;
+          var chunkSize = 2621440; // 10 * 256 KB
           var offset = 0;
           var uploadData = null;
 
@@ -394,6 +395,7 @@
               headers: {
                 'Content-Type': 'application/octet-stream',
                 'x-upload-mode': 'upload_chunk',
+                'x-file-mime': fileMime,
                 'x-session-upload-url': encodeURIComponent(initData.uploadUrl),
                 'x-chunk-offset': String(offset),
                 'x-chunk-command': cmd
@@ -406,10 +408,10 @@
             try {
               parsedChunk = JSON.parse(upText);
             } catch (e) {
-              throw new Error('Gagal upload potongan video (' + upRes.status + '): ' + upText.slice(0, 120));
+              throw new Error('Gagal upload potongan video (' + upRes.status + '): ' + upText.slice(0, 160));
             }
             if (!upRes.ok) {
-              throw new Error(parsedChunk.error || ('Gagal upload potongan video (' + upRes.status + ')'));
+              throw new Error(parsedChunk.error || ('Gagal upload chunk video (' + upRes.status + ')'));
             }
             if (isLast) {
               uploadData = parsedChunk;
@@ -429,7 +431,7 @@
               action: 'generate',
               fileUri: uploadData.file.uri,
               fileName: uploadData.file.name,
-              mimeType: selectedFile.type || 'video/mp4',
+              mimeType: fileMime,
               duration: duration,
               style: style,
               model: model,
