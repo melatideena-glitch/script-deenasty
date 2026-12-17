@@ -34,13 +34,13 @@ function sleep(ms) {
 }
 
 async function waitForFileActive(apiKey, fileName) {
-  for (let i = 0; i < 25; i++) {
+  for (let i = 0; i < 20; i++) {
     const checkUrl = GEMINI_HOST + '/v1beta/' + fileName + '?key=' + encodeURIComponent(apiKey);
     const res = await fetch(checkUrl, { method: 'GET' });
     const data = await res.json();
 
     if (!res.ok) {
-      throw new Error((data && data.error && data.error.message) || 'Gagal mengecek status pemrosesan video di Google.');
+      throw new Error((data && data.error && data.error.message) || 'Gagal mengecek status video di Google.');
     }
 
     if (data.state === 'ACTIVE') {
@@ -50,9 +50,24 @@ async function waitForFileActive(apiKey, fileName) {
       throw new Error('Google gagal memproses file video ini. Coba format MP4 standar.');
     }
 
-    await sleep(2000);
+    await sleep(1500);
   }
-  throw new Error('Pemrosesan video memakan waktu terlalu lama (timeout). Coba video dengan durasi/ukuran lebih kecil.');
+  throw new Error('Pemrosesan video terlalu lama (timeout). Coba video dengan durasi/ukuran lebih kecil.');
+}
+
+function readRawBody(req) {
+  return new Promise(function (resolve, reject) {
+    const chunks = [];
+    req.on('data', function (chunk) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    req.on('end', function () {
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', function (err) {
+      reject(err);
+    });
+  });
 }
 
 module.exports = async function handler(req, res) {
@@ -64,6 +79,46 @@ module.exports = async function handler(req, res) {
     const apiKey = String((process.env && process.env.GEMINI_API_KEY) || '').trim();
     if (!apiKey) {
       return res.status(500).json({ error: 'GEMINI_API_KEY belum diatur di Environment Variables Vercel.' });
+    }
+
+    const mode = String((req.headers && req.headers['x-upload-mode']) || '').trim();
+
+    // Mode upload biner per chunk dari browser ke server lalu ke Gemini File API
+    if (mode === 'upload_chunk') {
+      const uploadUrl = decodeURIComponent(String((req.headers && req.headers['x-session-upload-url']) || ''));
+      const offset = String((req.headers && req.headers['x-chunk-offset']) || '0');
+      const command = String((req.headers && req.headers['x-chunk-command']) || 'upload, finalize');
+
+      if (!uploadUrl) {
+        return res.status(400).json({ error: 'Session upload URL tidak ditemukan.' });
+      }
+
+      const rawBuffer = await readRawBody(req);
+      const upRes = await fetch(uploadUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Length': String(rawBuffer.length),
+          'X-Goog-Upload-Offset': offset,
+          'X-Goog-Upload-Command': command
+        },
+        body: rawBuffer
+      });
+
+      const upText = await upRes.text();
+      let upJson = {};
+      try {
+        upJson = JSON.parse(upText);
+      } catch (e) {
+        upJson = {};
+      }
+
+      if (!upRes.ok) {
+        return res.status(upRes.status || 500).json({
+          error: (upJson && upJson.error && upJson.error.message) || ('Gagal upload chunk video (' + upRes.status + ')')
+        });
+      }
+
+      return res.status(200).json(upJson);
     }
 
     let body = req.body || {};
@@ -101,15 +156,15 @@ module.exports = async function handler(req, res) {
         })
       });
 
-      const uploadUrl = initRes.headers.get('x-goog-upload-url');
-      if (!initRes.ok || !uploadUrl) {
+      const googleUploadUrl = initRes.headers.get('x-goog-upload-url');
+      if (!initRes.ok || !googleUploadUrl) {
         const errText = await initRes.text();
         return res.status(initRes.status || 500).json({
-          error: 'Gagal memulai sesi upload video ke Gemini File API: ' + errText.slice(0, 160)
+          error: 'Gagal memulai sesi upload video ke Gemini: ' + errText.slice(0, 160)
         });
       }
 
-      return res.status(200).json({ uploadUrl: uploadUrl });
+      return res.status(200).json({ uploadUrl: googleUploadUrl });
     }
 
     const fileUri = String(body.fileUri || '').trim();
