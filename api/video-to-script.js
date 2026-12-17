@@ -55,31 +55,25 @@ async function waitForFileActive(apiKey, fileName) {
   throw new Error('Pemrosesan video terlalu lama (timeout). Coba video dengan durasi/ukuran lebih kecil.');
 }
 
-function readRawBody(req) {
-  return new Promise(function (resolve, reject) {
-    if (Buffer.isBuffer(req.body)) {
-      resolve(req.body);
-      return;
-    }
-    if (typeof req.body === 'string') {
-      resolve(Buffer.from(req.body));
-      return;
-    }
+async function readRequestBuffer(req) {
+  if (Buffer.isBuffer(req.body)) {
+    return req.body;
+  }
+  if (typeof req.body === 'string') {
+    return Buffer.from(req.body, 'utf8');
+  }
+  if (req.body && typeof req.body === 'object') {
+    return Buffer.from(JSON.stringify(req.body), 'utf8');
+  }
 
-    const chunks = [];
-    req.on('data', function (chunk) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    });
-    req.on('end', function () {
-      resolve(Buffer.concat(chunks));
-    });
-    req.on('error', function (err) {
-      reject(err);
-    });
-  });
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
 }
 
-async function handler(req, res) {
+module.exports = async function handler(req, res) {
   try {
     if (req.method !== 'POST') {
       return res.status(405).json({ error: 'Method not allowed' });
@@ -90,19 +84,20 @@ async function handler(req, res) {
       return res.status(500).json({ error: 'GEMINI_API_KEY belum diatur di Environment Variables Vercel.' });
     }
 
-    const mode = String((req.headers && req.headers['x-upload-mode']) || '').trim();
+    const headers = req.headers || {};
+    const mode = String(headers['x-upload-mode'] || '').trim();
 
     if (mode === 'upload_chunk') {
-      const uploadUrl = decodeURIComponent(String((req.headers && req.headers['x-session-upload-url']) || ''));
-      const offset = String((req.headers && req.headers['x-chunk-offset']) || '0');
-      const command = String((req.headers && req.headers['x-chunk-command']) || 'upload, finalize');
-      const mimeType = String((req.headers && req.headers['x-file-mime']) || 'video/mp4');
+      const uploadUrl = decodeURIComponent(String(headers['x-session-upload-url'] || ''));
+      const offset = String(headers['x-chunk-offset'] || '0');
+      const command = String(headers['x-chunk-command'] || 'upload, finalize');
+      const mimeType = String(headers['x-file-mime'] || 'video/mp4');
 
       if (!uploadUrl || !/^https:\/\//i.test(uploadUrl)) {
         return res.status(400).json({ error: 'Session upload URL tidak valid atau kosong.' });
       }
 
-      const rawBuffer = await readRawBody(req);
+      const rawBuffer = await readRequestBuffer(req);
       if (!rawBuffer || rawBuffer.length === 0) {
         return res.status(400).json({ error: 'Potongan data video (chunk) kosong (0 byte).' });
       }
@@ -136,12 +131,12 @@ async function handler(req, res) {
       return res.status(200).json(upJson || { ok: true });
     }
 
-    const rawJsonBuf = await readRawBody(req);
+    const rawBuf = await readRequestBuffer(req);
     let body = {};
     try {
-      body = JSON.parse(rawJsonBuf.toString('utf8') || '{}');
+      body = JSON.parse(rawBuf.toString('utf8') || '{}');
     } catch (e) {
-      body = req.body && typeof req.body === 'object' ? req.body : {};
+      body = {};
     }
 
     const action = body.action || 'generate';
@@ -198,10 +193,4 @@ async function handler(req, res) {
     }
 
     const sceneCount = Math.max(2, Math.min(10, Math.round(targetDuration / 7.5)));
-    const secPerScene = Math.round(targetDuration / sceneCount);
-
-    const promptText = [
-      'Kamu adalah produser dan penulis naskah video pendek vertikal (YouTube Shorts, Reels, TikTok) profesional.',
-      '',
-      'Tugas utamamu:',
-      '1. Tonton dan dengarkan seluruh isi video yang dilampirkan secara teliti (baik visual, teks di layar, maupun audio/percakapan di dalamnya
+    const secPer
